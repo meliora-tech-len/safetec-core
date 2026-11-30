@@ -2634,7 +2634,12 @@ export default function TruckLoadProfilePage() {
     statement_year:  form.statement_year  || null,
   })
 
+  // Guards against a double save (double click, or Enter plus a click): the
+  // second call fired before the first finished and captured the load twice.
+  const savingRef = useRef(false)
   const doSave = async () => {
+    if (savingRef.current) return
+    savingRef.current = true
     setSaving(true)
     try {
       if (editingId === 'new') {
@@ -2649,7 +2654,7 @@ export default function TruckLoadProfilePage() {
       fetchLoads()
     } catch (e) {
       toast.error(errorMessage(e, 'Failed to save'))
-    } finally { setSaving(false) }
+    } finally { savingRef.current = false; setSaving(false) }
   }
 
   const handleSave = async () => {
@@ -2662,14 +2667,16 @@ export default function TruckLoadProfilePage() {
     // were thrown away.
     if (editForm.is_projection && editForm.slip_number?.trim())
       return toast.error('This row still has Projection ticked — untick it to record the actual load')
-    if (editingId === 'new' && editForm.slip_number?.trim()) {
-      const slip = editForm.slip_number.trim().toLowerCase()
+    // A slip may be captured only once per truck, whatever the date (the
+    // server enforces this too, also against loads not shown on this page).
+    if (!editForm.is_projection && editForm.slip_number?.trim()) {
+      const norm = (v) => (v || '').replace(/\s+/g, '').toUpperCase()
+      const slip = norm(editForm.slip_number)
       const dup = loads.find(l =>
-        l.slip_number?.trim().toLowerCase() === slip &&
-        l.load_date?.slice(0, 10) === editForm.load_date
+        l.id !== editingId && !l.is_archived && !l.is_projection && norm(l.slip_number) === slip
       )
       if (dup) {
-        setDupWarning({ slip_number: editForm.slip_number.trim(), load_date: editForm.load_date })
+        setDupWarning({ slip_number: editForm.slip_number.trim(), load_date: dup.load_date?.slice(0, 10) })
         return
       }
     }
@@ -3173,11 +3180,10 @@ export default function TruckLoadProfilePage() {
           background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.4)',
         }}>
           <span style={{ fontSize: 13, color: '#d97706' }}>
-            ⚠ A load with slip <strong>{dupWarning.slip_number}</strong> on <strong>{dupWarning.load_date}</strong> has already been captured for this truck. Save anyway?
+            ⚠ Slip <strong>{dupWarning.slip_number}</strong> is already captured for this truck (load on <strong>{dupWarning.load_date}</strong>). A slip can only be captured once — check the slip number, or archive the other load first if this one replaces it.
           </span>
           <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
             <button className="btn-ghost btn-sm" onClick={() => setDupWarning(null)}>Dismiss</button>
-            <button className="btn-primary btn-sm" onClick={doSave} disabled={saving}>Save Anyway</button>
           </div>
         </div>
       )}

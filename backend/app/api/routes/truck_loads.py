@@ -3,7 +3,7 @@ import logging
 
 logger = logging.getLogger("safetec.truck_loads")
 from sqlalchemy.orm import Session, joinedload, selectinload
-from sqlalchemy import func, and_, or_, case, extract
+from sqlalchemy import func, and_, or_, case, extract, text
 from typing import List, Optional
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -794,6 +794,42 @@ def recalculate_sub_amounts(
 
 # ── Create load ───────────────────────────────────────────────────────────────
 
+def _norm_slip(slip) -> str:
+    """Slip number as compared for duplicates: no spaces, upper case."""
+    return "".join((slip or "").split()).upper()
+
+
+def _ensure_slip_unique(db: Session, truck_id, slip, is_projection=False, exclude_id=None):
+    """A slip number may be captured only once per truck (active, non-projection
+    loads). Duplicates double a driver's load count and wages, so this is a hard
+    block on every create/update path — the browser's own check only warned, and
+    two saves fired a split second apart (double click / Enter + click) both got
+    through. On Postgres a per-truck advisory lock, held until the transaction
+    commits, serialises concurrent captures so the second one sees the first."""
+    key = _norm_slip(slip)
+    if not key or is_projection or not truck_id:
+        return
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(:ns, :truck)"), {"ns": 4207, "truck": int(truck_id)})
+    q = db.query(TruckLoad).filter(
+        TruckLoad.truck_id == truck_id,
+        TruckLoad.is_archived == False,
+        TruckLoad.is_projection == False,
+        func.upper(func.replace(func.trim(TruckLoad.slip_number), " ", "")) == key,
+    )
+    if exclude_id is not None:
+        q = q.filter(TruckLoad.id != exclude_id)
+    dup = q.first()
+    if dup:
+        when = dup.load_date.strftime("%d %b %Y") if dup.load_date else "an earlier date"
+        raise HTTPException(
+            status_code=409,
+            detail=(f"Slip {str(slip).strip()} is already captured for this truck "
+                    f"(load on {when}, {float(dup.tonnes or 0):g}t). A slip can only be captured once — "
+                    f"archive the other load first if this one replaces it."),
+        )
+
+
 @router.post("", response_model=TruckLoadOut)
 def create_truck_load(
     payload: TruckLoadCreate,
@@ -804,6 +840,7 @@ def create_truck_load(
     _ensure_load_month_open(db, payload.truck_id, payload.load_date,
                             getattr(payload, "statement_year", None),
                             getattr(payload, "statement_month", None))
+    _ensure_slip_unique(db, payload.truck_id, payload.slip_number, payload.is_projection)
 
     rate = payload.rate_per_ton
     if rate is None:
@@ -861,11 +898,21 @@ def bulk_create_truck_loads(
     _truck_is_sub_cache: dict = {}
 
     created = []
+    batch_slips = set()  # (truck, slip) already in this batch
     for item in payload.loads:
         _check_entity_access(item.entity_id, current_user)
         _ensure_load_month_open(db, item.truck_id, item.load_date,
                                 getattr(item, "statement_year", None),
                                 getattr(item, "statement_month", None))
+        _ensure_slip_unique(db, item.truck_id, item.slip_number, item.is_projection)
+        slip_key = (item.truck_id, _norm_slip(item.slip_number))
+        if slip_key[1] and not item.is_projection:
+            if slip_key in batch_slips:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Slip {item.slip_number.strip()} appears more than once for the same truck in this upload.",
+                )
+            batch_slips.add(slip_key)
 
         rate = item.rate_per_ton
         if rate is None:
@@ -963,6 +1010,7 @@ def create_split_load(
     _ensure_load_month_open(db, item.truck_id, item.load_date,
                             getattr(item, "statement_year", None),
                             getattr(item, "statement_month", None))
+    _ensure_slip_unique(db, item.truck_id, item.slip_number, item.is_projection)
 
     rate = item.rate_per_ton
     if rate is None:
@@ -1041,8 +1089,17 @@ def update_truck_load(
     ensure_truck_month_open(db, old_truck_id, *old_split_period)
 
     updated_fields = sent_fields(payload, "notes")
+    slip_state = lambda l: (_norm_slip(l.slip_number), l.truck_id, bool(l.is_projection), bool(l.is_archived))
+    old_slip_state = slip_state(load)
     for field, value in updated_fields.items():
         setattr(load, field, value)
+
+    # Changing the slip, truck or projection/archive status must not create a
+    # duplicate slip on the truck (see _ensure_slip_unique). Only checked on a
+    # real change: forms that re-send the whole load (e.g. the Paid toggle)
+    # must keep working on loads captured before this check existed.
+    if slip_state(load) != old_slip_state and not load.is_archived:
+        _ensure_slip_unique(db, load.truck_id, load.slip_number, load.is_projection, exclude_id=load.id)
 
     # ... and so must the month/truck it is being moved onto.
     if {"truck_id", "load_date", "statement_year", "statement_month"} & set(updated_fields):
