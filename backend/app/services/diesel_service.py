@@ -5,7 +5,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, and_
 
 from app.models.models import (
-    DieselRate, DieselFillUp, DieselSettings, Supplier, SupplierInvoice, Truck,
+    DieselRate, DieselFillUp, DieselSettings, Supplier, SupplierInvoice,
+    SupplierInvoiceLineItem, Truck,
 )
 
 
@@ -31,6 +32,32 @@ def supplier_bills_own_admin_fee(name) -> bool:
     supplier's fill-ups carry, whose VAT is ours and must not be claimed.
     Single source of truth for the Intsimbi name match."""
     return "intsimbi" in (name or "").lower()
+
+
+def supplier_billed_fee_invoice_ids_q(db: Session):
+    """Query of supplier-invoice ids whose statement lines carry a fee on top of
+    the fuel (Σ incl − Σ excl > 0): the importer folds a supplier-billed admin
+    fee + its VAT into each line's incl amount, and diesel itself is zero-rated.
+
+    Intsimbi billed its own 1.5% fee until Aug 2026; from Nov 2026 its statements
+    carry none, and its fill-ups take our internal 1% markup like every other
+    diesel supplier instead (SAF-39). So "the fee on this fill-up is Intsimbi's"
+    holds only for an Intsimbi invoice in this set — the name alone no longer
+    says which kind of fee a fill-up carries."""
+    return (
+        db.query(SupplierInvoiceLineItem.invoice_id)
+        .group_by(SupplierInvoiceLineItem.invoice_id)
+        .having(func.sum(SupplierInvoiceLineItem.amount_incl_vat - SupplierInvoiceLineItem.amount_excl_vat) > 0.005)
+    )
+
+
+def supplier_billed_fee_invoice_ids(db: Session, inv_ids) -> set:
+    """The ids, out of `inv_ids`, whose lines carry a supplier-billed fee."""
+    inv_ids = [i for i in inv_ids if i is not None]
+    if not inv_ids:
+        return set()
+    q = supplier_billed_fee_invoice_ids_q(db).filter(SupplierInvoiceLineItem.invoice_id.in_(inv_ids))
+    return {r[0] for r in q.all()}
 
 
 def fillup_effective_period():

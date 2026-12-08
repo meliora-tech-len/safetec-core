@@ -3227,14 +3227,27 @@ def bulk_import_invoices(
                         db, payload.entity_id, payload.supplier_id, slip, inv.id, current_user.id)
                     intsimbi_cleared_slips.add(slip)
 
-                fee_vat = (line_admin_fee * vat_rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                amounts = {
-                    "amount": line_excl,
-                    "admin_fee_amount": line_admin_fee,
-                    "admin_fee_vat": fee_vat,
-                    "total_amount": line_excl + line_admin_fee + fee_vat,
-                }
-                fill_admin_pct = (line_admin_fee / line_excl).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP) if line_excl > 0 else Decimal("0")
+                if line_admin_fee > 0:
+                    # Intsimbi's own fee, billed on its statement.
+                    fee_vat = (line_admin_fee * vat_rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    amounts = {
+                        "amount": line_excl,
+                        "admin_fee_amount": line_admin_fee,
+                        "admin_fee_vat": fee_vat,
+                        "total_amount": line_excl + line_admin_fee + fee_vat,
+                    }
+                    fill_admin_pct = (line_admin_fee / line_excl).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP) if line_excl > 0 else Decimal("0")
+                else:
+                    # No fee on the statement (Nov 2026 on): the fill-up takes our
+                    # own admin fee from the entity's diesel settings, exactly like
+                    # Oukop, so it reaches the subcontractor costing. The statement
+                    # line above stays fuel only and still matches the supplier.
+                    amounts = DieselCalculationService.calculate_fillup_amounts(
+                        litres=litres_d, rate_per_litre=rate_d,
+                        admin_fee_pct=admin_fee_pct, apply_admin_fee=apply_admin_fee,
+                        vat_rate=vat_rate, amount=line_excl,
+                    )
+                    fill_admin_pct = admin_fee_pct
 
                 existing = None
                 if trans_id:

@@ -15,7 +15,9 @@ from app.models.models import (
     ProfitSheetLock, DriverAdditionalLoad,
 )
 from app.services.audit import log_action
-from app.services.diesel_service import apply_fillup_period, supplier_bills_own_admin_fee
+from app.services.diesel_service import (
+    apply_fillup_period, supplier_bills_own_admin_fee, supplier_billed_fee_invoice_ids,
+)
 from app.services.vat import entity_vat_rate
 from app.services.profit_sheet_lock import (
     get_profit_sheet_lock, profit_sheet_lock_detail,
@@ -102,9 +104,17 @@ def _excluded_ids(db: Session, entity_id: int, record_type: str) -> set:
 
 
 def _is_intsimbi_diesel(inv) -> bool:
-    """Whether this supplier invoice's admin-fee VAT is claimable input VAT
-    (see the input_vat note in income_expenses_report)."""
+    """Whether this supplier invoice is an Intsimbi diesel statement."""
     return supplier_bills_own_admin_fee(_supplier_name(inv))
+
+
+def _intsimbi_billed_fee_ids(db: Session, invoices) -> set:
+    """Ids of the Intsimbi invoices whose admin-fee VAT is claimable input VAT
+    (see the input_vat note in income_expenses_report): only those whose
+    statement lines actually carry Intsimbi's own fee. An Intsimbi statement
+    without one (Nov 2026 on) is fuel only, and the 1% on its fill-ups is our
+    own markup, treated like any other diesel supplier's (SAF-39)."""
+    return supplier_billed_fee_invoice_ids(db, [inv.id for inv in invoices if _is_intsimbi_diesel(inv)])
 
 
 def _line_excl_by_invoice(db: Session, inv_ids: list) -> dict:
@@ -258,6 +268,7 @@ def income_expenses_report(
             DieselFillUp.admin_fee_vat,
             Supplier.payment_term,
             Supplier.name,
+            DieselFillUp.supplier_invoice_id,
         )
         .join(Supplier, Supplier.id == DieselFillUp.supplier_id)
         .filter(
@@ -269,7 +280,9 @@ def income_expenses_report(
     )
     diesel_expense: dict[int, float] = {}
     diesel_input_vat: dict[int, float] = {}
-    for fd, amount, vat, term, sup_name in diesel_fillups:
+    fillup_billed_fee_ids = supplier_billed_fee_invoice_ids(
+        db, {r[5] for r in diesel_fillups if supplier_bills_own_admin_fee(r[4])})
+    for fd, amount, vat, term, sup_name, fu_inv_id in diesel_fillups:
         is_cash = getattr(term, 'value', term) == PaymentTermType.current.value
         if is_cash:
             cm = fd.month - 1 if fd.month > 1 else 12
@@ -280,10 +293,11 @@ def income_expenses_report(
             continue
         diesel_expense[cm] = diesel_expense.get(cm, 0.0) + float(amount or 0)
         # diesel_input_vat reports the fee VAT that is NOT in input_vat — i.e. our
-        # own 1% markup. Intsimbi's fee is supplier-billed, so its VAT is already
-        # claimed through the supplier-invoice block below; counting it here too
-        # would report the same rand twice with opposite meanings.
-        if not supplier_bills_own_admin_fee(sup_name):
+        # own 1% markup. A fee Intsimbi billed itself is already claimed through
+        # the supplier-invoice block below; counting it here too would report the
+        # same rand twice with opposite meanings. A fuel-only Intsimbi statement's
+        # fill-ups carry our 1% markup instead, so they count here (SAF-39).
+        if fu_inv_id not in fillup_billed_fee_ids:
             diesel_input_vat[cm] = diesel_input_vat.get(cm, 0.0) + float(vat or 0)
 
     # ── Supplier invoice expenses grouped by report period ──────────────────────
@@ -307,8 +321,8 @@ def income_expenses_report(
 
     line_excl_by_inv = _line_excl_by_invoice(db, [inv.id for inv in all_supplier_invoices])
 
-    fee_vat_by_inv = _fee_vat_by_invoice(
-        db, [inv.id for inv in all_supplier_invoices if _is_intsimbi_diesel(inv)])
+    billed_fee_ids = _intsimbi_billed_fee_ids(db, all_supplier_invoices)
+    fee_vat_by_inv = _fee_vat_by_invoice(db, list(billed_fee_ids))
 
     vat_divisor = 1.0 + float(entity_vat_rate(db, entity_id))
     supplier_incl_by_month: dict[int, float] = {}
@@ -319,7 +333,7 @@ def income_expenses_report(
         if m is None:
             continue
         incl = float(inv.amount)
-        if _is_intsimbi_diesel(inv):
+        if inv.id in billed_fee_ids:
             excl = round(incl, 2) - round(fee_vat_by_inv.get(inv.id, 0.0), 2)
         elif inv.id in line_excl_by_inv:
             excl = line_excl_by_inv[inv.id]
@@ -560,8 +574,8 @@ def _build_month_detail(db, entity_id: int, year: int, month: int) -> dict:
 
     line_excl_by_inv = _line_excl_by_invoice(db, [inv.id for inv in sup_invoices])
 
-    fillup_lines_by_inv = _diesel_fillup_lines(
-        db, [inv.id for inv in sup_invoices if _is_intsimbi_diesel(inv)])
+    billed_fee_ids = _intsimbi_billed_fee_ids(db, sup_invoices)
+    fillup_lines_by_inv = _diesel_fillup_lines(db, list(billed_fee_ids))
 
     input_invoices = []
     for inv in sup_invoices:
@@ -569,8 +583,10 @@ def _build_month_detail(db, entity_id: int, year: int, month: int) -> dict:
         # Intsimbi's stored vat_applicable=False makes the row render "Non-VAT",
         # but its admin fee does carry VAT — surface it as a VAT-bearing row, and
         # derive the VAT from the same fill-up lines the row expands to show, so
-        # the header and the breakdown can never disagree.
-        is_intsimbi = _is_intsimbi_diesel(inv)
+        # the header and the breakdown can never disagree. Only when Intsimbi
+        # billed that fee itself: a fuel-only Intsimbi statement is a plain
+        # non-VAT row, and our own 1% on its fill-ups stays out of input VAT.
+        is_intsimbi = inv.id in billed_fee_ids
         fillup_lines = fillup_lines_by_inv.get(inv.id, []) if is_intsimbi else []
         vat_applicable = True if is_intsimbi else inv.vat_applicable
         if is_intsimbi:

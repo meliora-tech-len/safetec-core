@@ -3,7 +3,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, and_, or_
+from sqlalchemy import func, and_, or_, case
 from sqlalchemy.orm import Session, joinedload
 
 from app.db.database import get_db
@@ -24,7 +24,7 @@ from app.schemas.schemas import (
 )
 from app.services.diesel_service import (
     DieselCalculationService, diesel_type_for_supplier, apply_fillup_period,
-    supplier_bills_own_admin_fee,
+    supplier_bills_own_admin_fee, supplier_billed_fee_invoice_ids_q,
 )
 from app.services.vat import entity_vat
 from app.services.invoice_lock import (
@@ -1472,12 +1472,20 @@ def diesel_invoice_reconciliation(
     #     which sets invoice.amount = fill-up fuel `amount`) → compare against the
     #     fuel `amount` only, otherwise every supplier shows a spurious difference
     #     equal to their admin fee incl VAT.
+    #   • An Intsimbi statement without its own fee (Nov 2026 on) is fuel only,
+    #     and the 1% on its fill-ups is our markup (SAF-39): fillup_billed adds
+    #     the fee only for fill-ups whose invoice lines carry Intsimbi's fee.
+    billed_fee_inv_ids = supplier_billed_fee_invoice_ids_q(db).subquery()
     fillup_rows = (
         db.query(
             DieselFillUp.supplier_id.label("supplier_id"),
             func.count(DieselFillUp.id).label("fillup_count"),
             func.coalesce(func.sum(DieselFillUp.total_amount), 0).label("fillup_total"),
             func.coalesce(func.sum(DieselFillUp.amount), 0).label("fillup_fuel"),
+            func.coalesce(func.sum(case(
+                (DieselFillUp.supplier_invoice_id.in_(db.query(billed_fee_inv_ids.c.invoice_id)), DieselFillUp.total_amount),
+                else_=DieselFillUp.amount,
+            )), 0).label("fillup_billed"),
         )
         .join(SupplierInvoice, SupplierInvoice.id == DieselFillUp.supplier_invoice_id)
         .filter(
@@ -1498,7 +1506,7 @@ def diesel_invoice_reconciliation(
         invoice_total = Decimal(str(inv.invoice_total))
         if fu:
             fillup_total = Decimal(str(
-                fu.fillup_total if supplier_bills_own_admin_fee(inv.supplier_name) else fu.fillup_fuel
+                fu.fillup_billed if supplier_bills_own_admin_fee(inv.supplier_name) else fu.fillup_fuel
             ))
         else:
             fillup_total = Decimal("0")
