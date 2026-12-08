@@ -393,7 +393,7 @@ several have been "fixed" by mistake before.
 | Posting a new mine rate **changed figures on existing loads** | Mine rates are date-aware and retro-apply to unpaid slips from the effective date |
 | Expenses captured after a costing was marked Sent **appear in the next month** | Deliberate roll-forward. They are not lost, and the sent month stays closed |
 | A fresh Profit Sheet month **already has last month's expense lines** | Deliberate carry-forward |
-| Diesel **admin fee VAT is claimed for one supplier but not others** | For Intsimbi the fee is genuinely billed, so its VAT is real input VAT. For everyone else the 1% is an internal markup and its VAT must not be claimed |
+| Diesel **admin fee VAT is claimed for one supplier but not others** | When Intsimbi bills its own admin fee on the statement (Jun–Aug 2026), that fee is genuinely billed, so its VAT is real input VAT. For everyone else, and for an Intsimbi statement without a fee (Nov 2026 on), the fill-ups carry our internal 1% markup: it reaches the subcontractor costing, but its VAT must not be claimed |
 | **No "unpaid" status** on an invoice | Reverting from paid goes to sent or overdue |
 | The same **diesel litres show rounded** in one place and precise in another | Display rounding to one decimal |
 
