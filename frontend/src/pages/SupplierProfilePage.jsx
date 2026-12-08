@@ -1195,7 +1195,7 @@ export default function SupplierProfilePage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const focusInvoiceId = searchParams.get('invoice')
   const [flashId, setFlashId] = useState(null)
-  const { activeEntity, user, isAdmin } = useAuth()
+  const { user, isAdmin } = useAuth()
 
   const [supplier, setSupplier] = useState(null)
   const [entities, setEntities] = useState([])
@@ -1367,11 +1367,12 @@ export default function SupplierProfilePage() {
     catch (e) { toast.error(errorMessage(e, 'Lock failed')) }
   }
 
-  // Fetch trucks for vehicle reg dropdown — filtered by active entity (or supplier's entity as fallback)
+  // Fetch trucks for vehicle reg dropdown: the supplier's own entity, which is
+  // the entity its invoices are saved under. Following the sidebar entity
+  // offered another entity's regs (a Safetec trailer saved under OBHI, SAF-38).
   useEffect(() => {
     if (!supplier) return
-    const entityId = activeEntity?.id || supplier.entity_id
-    getFleetTrucks({ entity_id: entityId, limit: 500 })
+    getFleetTrucks({ entity_id: supplier.entity_id, limit: 500 })
       .then(r => {
         const sorted = (r.data || []).sort((a, b) => {
           const fa = parseInt(a.fleet_number) || 9999
@@ -1381,7 +1382,7 @@ export default function SupplierProfilePage() {
         setTrucks(sorted)
       })
       .catch(() => {})
-  }, [supplier, activeEntity])
+  }, [supplier])
 
   useEffect(() => {
     getTruckLoads({ supplier_id: supplierId, limit: 500 })

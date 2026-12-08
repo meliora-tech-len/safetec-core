@@ -12,7 +12,7 @@ from typing import List, Optional
 from app.db.database import get_db
 from app.core.security import get_current_user
 from app.core.updates import sent_fields
-from app.models.models import User, Supplier, SupplierInvoice, SupplierInvoiceLineItem, SupplierInvoiceLock, SupplierStatement, PaymentTermType, Truck, TruckLoad, DieselFillUp, BusinessEntity, ValueVerification
+from app.models.models import User, Supplier, SupplierInvoice, SupplierInvoiceLineItem, SupplierInvoiceLock, SupplierStatement, PaymentTermType, Truck, Trailer, PersonalVehicle, TruckLoad, DieselFillUp, BusinessEntity, ValueVerification
 from app.schemas.schemas import (
     SupplierInvoiceCreate, SupplierInvoiceUpdate, SupplierInvoiceOut,
     SupplierInvoicePeriodUpdate,
@@ -1667,6 +1667,54 @@ def _norm_reg_key(reg: Optional[str]) -> str:
     return (reg or "").replace(" ", "").strip().upper()
 
 
+def _fleet_entity_ids_for_reg(db: Session, key: str) -> set:
+    """Entity ids whose fleet holds this normalised registration: trucks (real
+    or temp plate), trailers and personal vehicles, whatever their status."""
+    def norm(col):
+        return func.upper(func.replace(col, " ", ""))
+
+    ids = set()
+    for model, cols in (
+        (Truck, (Truck.registration, Truck.temp_registration)),
+        (Trailer, (Trailer.registration,)),
+        (PersonalVehicle, (PersonalVehicle.registration,)),
+    ):
+        rows = db.query(model.entity_id).filter(or_(*[norm(c) == key for c in cols])).distinct().all()
+        ids.update(r[0] for r in rows)
+    return ids
+
+
+def _ensure_reg_in_entity_fleet(db: Session, entity_id: int, reg: Optional[str]) -> None:
+    """Refuse a registration that is not in the invoice entity's own fleet.
+
+    A Safetec trailer's jobcard (JC696, KWD058EC) was saved a second time under
+    OBHI's Tyre Jobcards: the reg dropdown offered the trucks of the entity
+    picked in the sidebar, not of the supplier's entity, and the server took any
+    reg. The expense then counts on the wrong entity's statement and costing.
+    Blank or placeholder values ('-') carry no registration and pass."""
+    key = _norm_reg_key(reg)
+    if not any(ch.isalnum() for ch in key):
+        return
+    owners = _fleet_entity_ids_for_reg(db, key)
+    if entity_id in owners:
+        return
+    names = dict(db.query(BusinessEntity.id, BusinessEntity.name).all())
+    here = names.get(entity_id, "this entity")
+    shown = (reg or "").strip().upper()
+    if owners:
+        there = " / ".join(sorted(names.get(e, str(e)) for e in owners))
+        detail = (
+            f"{shown} is not in the {here} fleet: it belongs to {there}. "
+            f"Capture it under {there}'s supplier instead."
+        )
+    else:
+        detail = (
+            f"{shown} is not in the {here} fleet (trucks, trailers or vehicles). "
+            f"Check the registration, or add the vehicle under Fleet first."
+        )
+    raise HTTPException(status_code=422, detail=detail)
+
+
 def _subcontractor_reg_map(db: Session, entity_ids: set) -> dict:
     """{(entity_id, normalised_reg): subcontractor_id} for every subcontractor
     truck in the given entities — both real and temp plates."""
@@ -1773,6 +1821,8 @@ def create_supplier_invoice(
             status_code=422,
             detail="Provide either a supplier or a custom supplier name",
         )
+
+    _ensure_reg_in_entity_fleet(db, payload.entity_id, payload.vehicle_reg)
 
     # Hard block duplicate (registered suppliers only): same supplier + invoice number + entity
     if supplier is not None:
@@ -1920,6 +1970,11 @@ def update_supplier_invoice(
     # R400), which then showed as negative VAT on the Supplier Summary.
     if inv.is_multi_line and inv.line_items and "amount" in updates:
         updates.pop("amount")
+
+    # A changed reg must be in this entity's fleet. An unchanged one is left
+    # alone, so an old record whose vehicle has since left the fleet still saves.
+    if "vehicle_reg" in updates and _norm_reg_key(updates["vehicle_reg"]) != _norm_reg_key(inv.vehicle_reg):
+        _ensure_reg_in_entity_fleet(db, inv.entity_id, updates["vehicle_reg"])
 
     # Final-verification lock: only payment-status fields and a free-text note
     # may still change (a note-only edit sends just `notes`).
@@ -2625,6 +2680,7 @@ def add_line_item(
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
     _check_invoice_access(inv, current_user)
+    _ensure_reg_in_entity_fleet(db, inv.entity_id, data.unit)
     ensure_not_locked(inv)
     ensure_not_on_sent_costing(db, inv, extra_reg=data.unit)
     ensure_invoice_not_profit_locked(db, inv, extra_reg=data.unit)
@@ -2675,6 +2731,8 @@ def update_line_item(
     if not li:
         raise HTTPException(status_code=404, detail="Line item not found")
     _check_entity_access(li.invoice.entity_id, current_user)
+    if "unit" in data.model_fields_set and _norm_reg_key(data.unit) != _norm_reg_key(li.unit):
+        _ensure_reg_in_entity_fleet(db, li.invoice.entity_id, data.unit)
     ensure_not_locked(li.invoice)
     ensure_not_on_sent_costing(db, li.invoice, extra_reg=data.unit)
     ensure_invoice_not_profit_locked(db, li.invoice, extra_reg=data.unit)
