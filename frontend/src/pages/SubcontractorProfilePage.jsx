@@ -1122,7 +1122,7 @@ export default function SubcontractorProfilePage() {
             </div>
           ) : !costing || costing.trucks.length === 0 ? (
             <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)' }}>
-              No trucks linked to this subcontractor
+              No trucks on this subcontractor's costing for this month
             </div>
           ) : (
             <>

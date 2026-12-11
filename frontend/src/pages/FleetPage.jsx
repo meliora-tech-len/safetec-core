@@ -382,11 +382,15 @@ const BLANK_TRUCK = {
   notes: '',
   finance_account_number: '',
   finance_contract_end:   '',
+  costing_start_month: '',
+  costing_start_year:  '',
   trailers: [
     { slot: 1, registration: '', vin: '', licence_expiry: '', finance_institution: '', finance_account_number: '', finance_contract_end: '', status: 'active' },
     { slot: 2, registration: '', vin: '', licence_expiry: '', finance_institution: '', finance_account_number: '', finance_contract_end: '', status: 'active' },
   ],
 }
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 function TruckModal({ truck: initialTruck, entities, allDrivers, existingTrucks, onSave, onClose }) {
   const isEdit = !!initialTruck?.id
@@ -398,7 +402,12 @@ function TruckModal({ truck: initialTruck, entities, allDrivers, existingTrucks,
 
   // Build controlled form state from a truck object (used both for initial state and after re-fetch)
   function buildForm(t) {
-    if (!t) return { ...BLANK_TRUCK }
+    if (!t) {
+      // A new truck starts on the costing in the month it is added; change it
+      // if it started earlier or only starts later.
+      const now = new Date()
+      return { ...BLANK_TRUCK, costing_start_month: now.getMonth() + 1, costing_start_year: now.getFullYear() }
+    }
     const trailers = [1, 2].map(slot => {
       const tr = (t.trailers || []).find(x => x.slot === slot)
       return tr
@@ -432,6 +441,8 @@ function TruckModal({ truck: initialTruck, entities, allDrivers, existingTrucks,
       subcontractor_id:     t.subcontractor_id || null,
       is_temp_registration: t.is_temp_registration || false,
       temp_registration:    t.temp_registration || '',
+      costing_start_month:  t.costing_start_month || '',
+      costing_start_year:   t.costing_start_year || '',
       status:               t.status || 'active',
       notes:                t.notes || '',
       trailers,
@@ -486,15 +497,28 @@ function TruckModal({ truck: initialTruck, entities, allDrivers, existingTrucks,
     d => String(d.entity_id) === String(form.entity_id) && d.is_active
   )
 
+  // The costing start month only matters for trucks on a subcontractor costing.
+  const selectedEntity = entities.find(en => String(en.id) === String(form.entity_id))
+  const showCostingStart = form.is_subcontractor || !!selectedEntity?.is_subcontractor_entity
+  const thisYear = new Date().getFullYear()
+  const costingYears = [...new Set([thisYear - 1, thisYear, thisYear + 1, Number(form.costing_start_year) || thisYear])]
+    .sort((a, b) => a - b)
+
   const handleSubmit = async (e) => {
     e.preventDefault()
     if (!form.entity_id) { toast.error('Please select an entity'); return }
     if (!form.make.trim()) { toast.error('Make is required'); return }
     if (!form.registration.trim()) { toast.error('Registration is required'); return }
+    if (showCostingStart && !form.costing_start_month !== !form.costing_start_year) {
+      toast.error('Choose both the costing start month and year, or clear both')
+      return
+    }
     setSaving(true)
     try {
       const payload = {
         ...form,
+        costing_start_month:  showCostingStart && form.costing_start_month ? Number(form.costing_start_month) : null,
+        costing_start_year:   showCostingStart && form.costing_start_year  ? Number(form.costing_start_year)  : null,
         temp_registration:    form.temp_registration?.trim() || null,
         licence_expiry:       form.licence_expiry || null,
         finance_contract_end: form.finance_contract_end || null,
@@ -640,6 +664,41 @@ function TruckModal({ truck: initialTruck, entities, allDrivers, existingTrucks,
                     No subcontractors for this entity. <a href="/subcontractors">Add one first.</a>
                   </div>
                 )}
+              </div>
+            )}
+
+            {showCostingStart && (
+              <div className="form-group">
+                <label>Costing Starts From</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <select
+                    value={form.costing_start_month}
+                    onChange={e => {
+                      const m = e.target.value ? Number(e.target.value) : ''
+                      setForm(f => ({
+                        ...f,
+                        costing_start_month: m,
+                        costing_start_year: m ? (f.costing_start_year || thisYear) : '',
+                      }))
+                    }}
+                    style={{ flex: 1 }}
+                  >
+                    <option value="">— Every month —</option>
+                    {MONTHS.map((name, i) => <option key={name} value={i + 1}>{name}</option>)}
+                  </select>
+                  <select
+                    value={form.costing_start_year}
+                    onChange={e => set('costing_start_year', e.target.value ? Number(e.target.value) : '')}
+                    disabled={!form.costing_start_month}
+                    style={{ flex: 1 }}
+                  >
+                    {!form.costing_start_month && <option value="">—</option>}
+                    {costingYears.map(y => <option key={y} value={y}>{y}</option>)}
+                  </select>
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
+                  The truck shows on the subcontractor costing from this month on. Earlier months leave it off, so it adds no monthly admin fee there.
+                </div>
               </div>
             )}
 
@@ -948,6 +1007,9 @@ function TruckRow({ truck, onEdit, onDelete, isAdmin, truckDrivers = [], showLic
                   <div style={labelStyle}>Licence Expiry</div>
                   <ExpiryBadge expiry={truck.licence_expiry} />
                 </div>
+              )}
+              {truck.costing_start_year && truck.costing_start_month && (
+                <Detail label="Costing From" value={`${MONTHS[truck.costing_start_month - 1]} ${truck.costing_start_year}`} />
               )}
               {truck.finance_institution && <Detail label="Financier" value={truck.finance_institution} />}
               {truck.finance_account_number && <Detail label="Account No." value={truck.finance_account_number} mono />}

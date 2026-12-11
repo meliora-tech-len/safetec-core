@@ -623,6 +623,13 @@ class Truck(Base):
     temp_registration    = Column(String(50))
     is_temp_registration = Column(Boolean, default=False, nullable=False)
 
+    # First subcontractor-costing month for this truck (migration 136). Before
+    # it the truck is left off the costing entirely, so a truck that joins mid-
+    # year does not pick up the fixed monthly admin fee in earlier months.
+    # Both NULL = no start month (on every costing, the old behaviour).
+    costing_start_year  = Column(Integer)
+    costing_start_month = Column(Integer)
+
     status = Column(Enum(TruckStatus), default=TruckStatus.active, nullable=False)
     notes = Column(Text)
 

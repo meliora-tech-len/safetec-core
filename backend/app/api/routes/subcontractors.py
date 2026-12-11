@@ -27,7 +27,7 @@ from app.services.audit import log_action
 from app.services.profit_sheet_lock import ensure_invoice_not_profit_locked
 from app.services.costing_sent import (
     build_sent_map, natural_invoice_period, period_add, roll_past_sent, costing_override_period,
-    captured_after_sent,
+    captured_after_sent, truck_on_costing,
     truck_regs as _truck_regs, truck_invoice_contribution as _truck_invoice_contribution,
     fuelled_lines_by_invoice as _fuelled_lines_by_invoice,
 )
@@ -621,7 +621,12 @@ def _build_subcontractor_costing(
     # the clones are picked up by the normal per-period invoice query below.
     _materialize_fixed_expenses(sub, month, year, db, current_user)
 
-    trucks = db.query(Truck).filter(Truck.subcontractor_id == subcontractor_id).all()
+    # A truck is only on the costing from its costing start month (SAF-40), so a
+    # new truck does not take the fixed monthly admin fee off earlier months.
+    trucks = [
+        t for t in db.query(Truck).filter(Truck.subcontractor_id == subcontractor_id).all()
+        if truck_on_costing(t, year, month)
+    ]
 
     # Per-truck overlay rows for this period: carry-over note (awareness only,
     # never totalled) + optional manual net-payable override.
@@ -1028,9 +1033,14 @@ def set_subcontractor_costing_sent(
         raise HTTPException(status_code=404, detail="Subcontractor not found")
     _check_entity_access(sub.entity_id, current_user)
 
-    trucks = db.query(Truck).filter(Truck.subcontractor_id == subcontractor_id).all()
+    # Only trucks on this month's costing lock with it — a truck whose costing
+    # starts later is not part of this statement (SAF-40).
+    trucks = [
+        t for t in db.query(Truck).filter(Truck.subcontractor_id == subcontractor_id).all()
+        if truck_on_costing(t, year, month)
+    ]
     if not trucks:
-        raise HTTPException(status_code=404, detail="No trucks linked to this subcontractor")
+        raise HTTPException(status_code=404, detail="No trucks on this subcontractor's costing for this month")
     truck_ids = [t.id for t in trucks]
     reg_by_id = {t.id: t.registration for t in trucks}
 
