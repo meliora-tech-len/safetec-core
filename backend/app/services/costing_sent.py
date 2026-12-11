@@ -23,12 +23,12 @@ from decimal import Decimal
 from typing import Optional
 
 from fastapi import HTTPException
-from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy import extract, func
+from sqlalchemy.orm import Session, selectinload
 
 from app.models.models import (
-    BusinessEntity, PaymentTermType, Subcontractor, SupplierInvoice, Truck,
-    TruckCostingSent,
+    BusinessEntity, DieselFillUp, PaymentTermType, Subcontractor, SupplierInvoice,
+    Truck, TruckCostingIncome, TruckCostingNote, TruckCostingSent, TruckLoad,
 )
 
 # Safety bound on the roll-forward walk (a chain this long cannot occur in
@@ -59,6 +59,95 @@ def period_add(year: int, month: int, delta: int):
     """Shift a (year, month) pair by `delta` whole months."""
     idx = year * 12 + (month - 1) + delta
     return idx // 12, idx % 12 + 1
+
+
+MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def fmt_period(period: tuple) -> str:
+    return f"{MONTH_NAMES[period[1] - 1]} {period[0]}"
+
+
+def costing_start(truck: Truck) -> Optional[tuple]:
+    """The truck's first subcontractor-costing month (SAF-40), or None when it
+    has no start month and so belongs on every month's costing."""
+    y, m = truck.costing_start_year, truck.costing_start_month
+    if y and m:
+        return (y, m)
+    return None
+
+
+def truck_on_costing(truck: Truck, year: int, month: int) -> bool:
+    """Does this truck belong on the subcontractor costing for (year, month)?
+    Months before its costing start leave it off entirely — no row, no fixed
+    monthly admin fee, nothing in the totals."""
+    start = costing_start(truck)
+    return start is None or (year, month) >= start
+
+
+def _fillup_natural_period(f: DieselFillUp) -> tuple:
+    """A fill-up's natural costing (year, month), as the costing buckets it:
+    a costing override on its supplier invoice wins; otherwise the statement
+    period (slip date when unlinked), one month earlier for cash suppliers."""
+    si = f.supplier_invoice
+    override = costing_override_period(si)
+    if override is not None:
+        return override
+    y = si.statement_year if (si and si.statement_year) else f.fillup_date.year
+    m = si.statement_month if (si and si.statement_month) else f.fillup_date.month
+    if f.supplier and f.supplier.payment_term == PaymentTermType.current:
+        return period_add(y, m, -1)
+    return (y, m)
+
+
+def earliest_costing_period(db: Session, truck_id: int) -> Optional[tuple]:
+    """The earliest costing (year, month) in which this truck has its own
+    activity: a truck load, a diesel fill-up, a manual costing income line or a
+    manual net-payable override. A costing start later than this would hide
+    that activity from the costing, so the start month may not pass it.
+
+    Periods follow the costing's own rules: loads by statement period (else
+    load date); fill-ups by their natural period (costing override, else the
+    statement period, one month earlier for cash/current suppliers). The sent
+    roll-forward only ever moves later, so the natural period is the earliest.
+    Supplier invoices are matched by registration at costing time and are not
+    checked here."""
+    found = []
+
+    load_y = func.coalesce(TruckLoad.statement_year, extract("year", TruckLoad.load_date))
+    load_m = func.coalesce(TruckLoad.statement_month, extract("month", TruckLoad.load_date))
+    first_load = (
+        db.query(func.min(load_y * 12 + load_m - 1))
+        .filter(TruckLoad.truck_id == truck_id, TruckLoad.is_archived == False)  # noqa: E712
+        .scalar()
+    )
+    if first_load is not None:
+        found.append(divmod(int(first_load), 12))
+
+    fillups = (
+        db.query(DieselFillUp)
+        .options(selectinload(DieselFillUp.supplier), selectinload(DieselFillUp.supplier_invoice))
+        .filter(DieselFillUp.truck_id == truck_id, DieselFillUp.is_archived == False)  # noqa: E712
+        .all()
+    )
+    found.extend((y, m - 1) for (y, m) in map(_fillup_natural_period, fillups))
+
+    for model, extra in (
+        (TruckCostingIncome, None),
+        (TruckCostingNote, TruckCostingNote.net_payable_override.isnot(None)),
+    ):
+        q = db.query(func.min(model.year * 12 + model.month - 1)).filter(model.truck_id == truck_id)
+        if extra is not None:
+            q = q.filter(extra)
+        first = q.scalar()
+        if first is not None:
+            found.append(divmod(int(first), 12))
+
+    if not found:
+        return None
+    y, m0 = min(found)
+    return (int(y), int(m0) + 1)
 
 
 def _dt_lte(a, b) -> bool:

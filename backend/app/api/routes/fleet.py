@@ -15,6 +15,7 @@ from app.schemas.schemas import (
     TruckWashCreate, TruckWashUpdate, TruckWashOut,
 )
 from app.services.audit import log_action
+from app.services.costing_sent import earliest_costing_period, fmt_period
 from app.services.profit_sheet_lock import ensure_truck_month_open
 from app.services.verification import build_initials_cache, get_verification_display
 
@@ -36,6 +37,34 @@ def _enrich_truck(truck: Truck) -> Truck:
     )
     truck.entity_is_subcontractor = truck.entity.is_subcontractor_entity if truck.entity else False
     return truck
+
+
+def _check_costing_start(db: Session, truck: Optional[Truck], year, month) -> None:
+    """Validate a truck's subcontractor-costing start month (SAF-40): month and
+    year go together, and on an existing truck the start may not pass the
+    first month it already has loads, diesel or manual costing lines in —
+    those would silently drop off the costing."""
+    if (year is None) != (month is None):
+        raise HTTPException(
+            status_code=422,
+            detail="Choose both the month and the year the costing starts, or clear both.",
+        )
+    if year is None:
+        return
+    if not 2020 <= year <= 2100:
+        raise HTTPException(status_code=422, detail="Costing start year must be between 2020 and 2100.")
+    if truck is None or truck.id is None:
+        return
+    earliest = earliest_costing_period(db, truck.id)
+    if earliest is not None and (year, month) > earliest:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"{truck.registration} already has loads, diesel or costing lines in "
+                f"{fmt_period(earliest)}, so its costing can start in {fmt_period(earliest)} "
+                f"at the latest."
+            ),
+        )
 
 
 # ── Stats ─────────────────────────────────────────────────────────────────────
@@ -179,6 +208,7 @@ def create_truck(
     current_user: User = Depends(get_current_user),
 ):
     _check_entity_access(payload.entity_id, current_user)
+    _check_costing_start(db, None, payload.costing_start_year, payload.costing_start_month)
 
     trailer_data = payload.trailers or []
     truck_fields = payload.model_dump(exclude={"trailers"})
@@ -231,6 +261,13 @@ def update_truck(
     if not truck:
         raise HTTPException(status_code=404, detail="Truck not found")
     _check_entity_access(truck.entity_id, current_user)
+
+    sent_fields = payload.model_fields_set
+    if {"costing_start_year", "costing_start_month"} & sent_fields:
+        new_y = payload.costing_start_year if "costing_start_year" in sent_fields else truck.costing_start_year
+        new_m = payload.costing_start_month if "costing_start_month" in sent_fields else truck.costing_start_month
+        if (new_y, new_m) != (truck.costing_start_year, truck.costing_start_month):
+            _check_costing_start(db, truck, new_y, new_m)
 
     try:
         # exclude_unset (not exclude_none): apply exactly the fields the client sent,

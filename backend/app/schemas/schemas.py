@@ -760,6 +760,16 @@ class TruckBase(BaseModel):
     operator: Optional[str] = None
     contract_context: Optional[str] = None
     temp_registration: Optional[str] = None
+    # First subcontractor-costing month (both None = every month). See Truck.
+    costing_start_year:  Optional[int] = None
+    costing_start_month: Optional[int] = None
+
+    @field_validator("costing_start_month")
+    @classmethod
+    def _costing_start_month_range(cls, v):
+        if v is not None and not 1 <= v <= 12:
+            raise ValueError("costing_start_month must be 1-12")
+        return v
 
 
 class TruckCreate(TruckBase):
@@ -787,7 +797,16 @@ class TruckUpdate(BaseModel):
     operator: Optional[str] = None
     contract_context: Optional[str] = None
     temp_registration: Optional[str] = None
+    costing_start_year:  Optional[int] = None
+    costing_start_month: Optional[int] = None
     trailers: Optional[List[TrailerCreate]] = None
+
+    @field_validator("costing_start_month")
+    @classmethod
+    def _costing_start_month_range(cls, v):
+        if v is not None and not 1 <= v <= 12:
+            raise ValueError("costing_start_month must be 1-12")
+        return v
 
 
 class TruckOut(TruckBase):
