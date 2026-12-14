@@ -477,6 +477,19 @@ export default function InvoiceFormPage({ docType = 'invoice' }) {
       } else {
         await createInvoice(payload)
       }
+      // Open the list on the document's own period (SAF-42): a document dated
+      // in another month or year (e.g. January 2027) is otherwise saved but
+      // not visible on the list it returns to. "All months" stays all months.
+      if (issueDate) {
+        const [y, m] = issueDate.split('-').map(Number)
+        try {
+          sessionStorage.setItem('period:invoices:year', JSON.stringify(y))
+          const storedMonth = sessionStorage.getItem('period:invoices:month')
+          if (storedMonth === null || JSON.parse(storedMonth) !== '') {
+            sessionStorage.setItem('period:invoices:month', JSON.stringify(m))
+          }
+        } catch {}
+      }
       navigate(`/${docPath}`)
     } catch (e) {
       setError(errorMessage(e, 'Failed to save invoice'))

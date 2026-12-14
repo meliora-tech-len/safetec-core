@@ -12,9 +12,7 @@ import { getStatements, deleteStatement, exportStatementPdf, exportStatementExce
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 const now = new Date()
-import { MONTHS_SHORT_1 as MONTHS } from '../utils/helpers'
-const YEARS = []
-for (let y = now.getFullYear(); y >= now.getFullYear() - 3; y--) YEARS.push(y)
+import { MONTHS_SHORT_1 as MONTHS, yearOptions } from '../utils/helpers'
 
 const entityChip = {
   background: 'var(--accent-dim)', color: 'var(--accent)',
@@ -156,7 +154,7 @@ export default function StatementsPage() {
           {MONTHS.slice(1).map((m, i) => <option key={i + 1} value={i + 1}>{m}</option>)}
         </select>
         <select value={filterYear} onChange={e => setFilterYear(parseInt(e.target.value))} style={{ width: 90 }}>
-          {YEARS.map(y => <option key={y} value={y}>{y}</option>)}
+          {yearOptions(now.getFullYear() - 3, [filterYear]).map(y => <option key={y} value={y}>{y}</option>)}
         </select>
       </div>
 

@@ -256,6 +256,25 @@ def list_invoices(
     return query.order_by(Invoice.created_at.desc()).offset(skip).limit(limit).all()
 
 
+@router.get("/years", response_model=List[int])
+def list_invoice_years(
+    document_type: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Every year that has a document dated in it, newest first (SAF-42). The
+    list pages' year picker adds these to its default range, so a year shows
+    as soon as something is dated in it instead of stopping at this year."""
+    year_col = extract("year", Invoice.issue_date)
+    query = db.query(year_col).filter(Invoice.issue_date.isnot(None))
+    if current_user.role != "admin":
+        access_ids = [a.entity_id for a in current_user.entity_access]
+        query = query.filter(Invoice.entity_id.in_(access_ids))
+    if document_type:
+        query = query.filter(Invoice.document_type == document_type)
+    return sorted({int(y) for (y,) in query.distinct().all() if y is not None}, reverse=True)
+
+
 @router.get("/dashboard", response_model=DashboardStats)
 def dashboard_stats(
     entity_id: Optional[int] = Query(None),

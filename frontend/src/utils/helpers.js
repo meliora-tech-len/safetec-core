@@ -11,6 +11,19 @@ export const MONTHS_LONG_1 = ['', ...MONTHS_LONG_0]
 export const MONTHS_SHORT_0 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 export const MONTHS_SHORT_1 = ['', ...MONTHS_SHORT_0]
 
+/**
+ * Year options for a year picker, newest first: from NEXT year (so the coming
+ * year can be picked before it starts) down to `from`, plus any `extra` years
+ * — the selected one, so a stored choice always shows, and years that already
+ * have documents dated in them (SAF-42).
+ */
+export const yearOptions = (from, extra = []) => {
+  const next = new Date().getFullYear() + 1
+  const years = new Set(extra.map(Number).filter(y => Number.isInteger(y) && y > 0))
+  for (let y = next; y >= from; y--) years.add(y)
+  return [...years].sort((a, b) => b - a)
+}
+
 // Fixed per-supplier diesel tag: Merino & Oukop are always 'topup',
 // everything else (e.g. WBG Diesel) is 'fillup'. Mirrors the backend rule in
 // diesel_service.diesel_type_for_supplier. Accepts a supplier object or a name.
