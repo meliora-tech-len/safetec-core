@@ -5,7 +5,7 @@ import {
   getCurrentDieselRate, getEntities, getDieselSettings, getSuppliers,
   getSupplierInvoiceLocks, setSupplierInvoiceLock, setSupplierInvoiceLocksBulk,
 } from '../services/api'
-import { formatCurrency, formatDate, errorMessage, dieselTypeForSupplier, entityVatRate } from '../utils/helpers'
+import { formatCurrency, formatDate, errorMessage, dieselTypeForSupplier, entityVatRate, yearOptions } from '../utils/helpers'
 import { useAuth } from '../hooks/useAuth'
 import { useEntityFilter } from '../hooks/useEntityFilter'
 import { useSessionState } from '../hooks/useSessionState'
@@ -507,8 +507,7 @@ export default function DieselFillUpsPage() {
 
   const set = (k, v) => setEditForm(f => ({ ...f, [k]: v }))
 
-  const years = []
-  for (let y = now.getFullYear(); y >= now.getFullYear() - 3; y--) years.push(y)
+  const years = yearOptions(now.getFullYear() - 3, [filterYear])
 
   const visible = useMemo(() => {
     const base = search

@@ -1,10 +1,10 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  getInvoices, getEntities, downloadInvoicePdf, downloadInvoicesBulk, updateInvoice, deleteInvoice,
+  getInvoices, getInvoiceYears, getEntities, downloadInvoicePdf, downloadInvoicesBulk, updateInvoice, deleteInvoice,
   uploadInvoiceAttachment, deleteInvoiceAttachment, viewInvoiceAttachment,
 } from '../services/api'
-import { formatCurrency, formatDate, statusBadgeClass, statusLabel, errorMessage } from '../utils/helpers'
+import { formatCurrency, formatDate, statusBadgeClass, statusLabel, errorMessage, yearOptions } from '../utils/helpers'
 import { Plus, Search, X, FileText, Download, EyeOff, Send, CheckCircle, Trash2, Upload, ChevronDown, FileArchive, Files, Scissors, Paperclip, Eye } from 'lucide-react'
 import ImportPOModal from '../components/ImportPOModal'
 import SplitPOModal from '../components/SplitPOModal'
@@ -48,8 +48,6 @@ function invoiceDescription(inv) {
 
 import { MONTHS_SHORT_1 as MONTHS } from '../utils/helpers'
 const now = new Date()
-const YEARS = []
-for (let y = now.getFullYear(); y >= now.getFullYear() - 3; y--) YEARS.push(y)
 
 export default function InvoicesPage({ docType = 'invoice' }) {
   const { isAdmin } = useAuth()
@@ -97,6 +95,12 @@ export default function InvoicesPage({ docType = 'invoice' }) {
 
   useEffect(() => { load(); return () => { loadSeqRef.current++ } }, [load])
   useEffect(() => { getEntities().then(r => setEntities(r.data)) }, [])
+  // Years that have documents of this type, so the picker offers them (SAF-42).
+  const [docYears, setDocYears] = useState([])
+  useEffect(() => {
+    getInvoiceYears({ document_type: docType }).then(r => setDocYears(r.data)).catch(() => {})
+  }, [docType])
+  const years = yearOptions(now.getFullYear() - 3, [...docYears, filterYear])
 
   const stats = useMemo(() => {
     const s = { draft: 0, ready: 0, readyTotal: 0, sent: 0, sentTotal: 0, accepted: 0, acceptedTotal: 0, overdue: 0, overdueTotal: 0, paid: 0, paidTotal: 0, cancelled: 0 }
@@ -377,7 +381,7 @@ export default function InvoicesPage({ docType = 'invoice' }) {
           {MONTHS.slice(1).map((m, i) => <option key={i + 1} value={i + 1}>{m}</option>)}
         </select>
         <select value={filterYear} onChange={e => setFilterYear(parseInt(e.target.value))} style={{ width: 90 }}>
-          {YEARS.map(y => <option key={y} value={y}>{y}</option>)}
+          {years.map(y => <option key={y} value={y}>{y}</option>)}
         </select>
         <select value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ width: 160 }}>
           <option value="">All Statuses</option>

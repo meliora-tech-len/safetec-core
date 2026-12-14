@@ -3,7 +3,7 @@ import { FileSpreadsheet } from 'lucide-react'
 import toast from 'react-hot-toast'
 import DateInput from './DateInput'
 import { downloadSupplierSummaryExcel } from '../services/api'
-import { errorMessage, MONTHS_LONG_1 as MONTH_NAMES } from '../utils/helpers'
+import { errorMessage, MONTHS_LONG_1 as MONTH_NAMES, yearOptions } from '../utils/helpers'
 
 const overlay = {
   position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 1000,
@@ -44,8 +44,7 @@ export default function SupplierWorkbookExportModal({ entityId, supplier, initia
   const bothSet = mode !== 'all' && !!(start && end)
   const valid = mode === 'all' || (bothSet && start <= end)
 
-  const years = []
-  for (let y = thisYear; y >= 2020; y--) years.push(y)
+  const years = yearOptions(2020, [fromYear, toYear])
 
   const doExport = async () => {
     if (!valid || busy) return

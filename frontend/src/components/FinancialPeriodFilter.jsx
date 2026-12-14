@@ -1,7 +1,6 @@
-import { MONTHS_LONG_0 } from '../utils/helpers'
+import { MONTHS_LONG_0, yearOptions } from '../utils/helpers'
 
 const thisYear = new Date().getFullYear()
-const YEARS = Array.from({ length: 6 }, (_, i) => thisYear - i)
 
 export const defaultFinancialPeriod = () => {
   const d = new Date()
@@ -35,7 +34,7 @@ export default function FinancialPeriodFilter({ value, onChange }) {
       )}
       {value.mode !== 'lifetime' && (
         <select value={value.year} onChange={e => set({ year: Number(e.target.value) })} style={{ width: 90 }}>
-          {YEARS.map(y => <option key={y} value={y}>{y}</option>)}
+          {yearOptions(thisYear - 5, [value.year]).map(y => <option key={y} value={y}>{y}</option>)}
         </select>
       )}
     </div>

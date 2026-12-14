@@ -11,7 +11,7 @@ import {
   createReportExclusion, deleteReportExclusion,
   getProfitSheetReport, saveProfitSheetReport, setProfitSheetLock,
 } from '../services/api'
-import { errorMessage } from '../utils/helpers'
+import { errorMessage, yearOptions } from '../utils/helpers'
 import SupplierWorkbookExportModal from '../components/SupplierWorkbookExportModal'
 import toast from 'react-hot-toast'
 import * as XLSX from 'xlsx'
@@ -240,7 +240,7 @@ export default function ReportsPage() {
 
   useEffect(() => { load() }, [load])
 
-  const years = Array.from({ length: 5 }, (_, i) => thisYear - i)
+  const years = yearOptions(thisYear - 4, [year])
 
   const exportCsv = () => {
     if (tab === 'income') {
