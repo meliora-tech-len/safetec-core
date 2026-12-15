@@ -190,16 +190,36 @@ const mineRateForDate = (mine, entityId, dateStr) => {
   return dated || open
 }
 
-// A statement year more than a year away from the load date (or today, when the
-// date is blank) is almost certainly a typo — e.g. 2024 captured on a 2026 load
-// via the number input's scroll/arrow decrement. Flagged, not blocked.
-const statementYearSuspect = (year, loadDate) => {
-  const y = parseInt(year)
-  if (!y) return false
-  const ref = loadDate
-    ? new Date(loadDate.slice(0, 10) + 'T12:00:00').getFullYear()
-    : new Date().getFullYear()
-  return Number.isFinite(ref) && Math.abs(y - ref) > 1
+// A statement period more than two months away from the load date (or today,
+// when the date is blank) is almost certainly a slip — e.g. Mar picked instead of
+// Dec in the month list, or 2024 typed on a 2026 load. Such a load disappears
+// from this month's Truck Loads (which list by period) yet still lands on the
+// driver's wages (which follow the load date), so it is flagged in red and has
+// to be confirmed on save. Subcontractor statements can legitimately run a month
+// or two behind, hence the two-month leeway.
+const periodRef = (loadDate) => {
+  const d = loadDate ? new Date(loadDate.slice(0, 10) + 'T12:00:00') : new Date()
+  return isNaN(d) ? null : { year: d.getFullYear(), month: d.getMonth() + 1 }
+}
+const statementPeriodSuspect = (month, year, loadDate) => {
+  const m = parseInt(month), y = parseInt(year)
+  const ref = periodRef(loadDate)
+  if (!m || !y || !ref) return false
+  return Math.abs((y * 12 + m) - (ref.year * 12 + ref.month)) > 2
+}
+const SUSPECT_STYLE = { border: '1px solid #dc2626', color: '#dc2626', fontWeight: 700 }
+const SUSPECT_TITLE = 'Period is far from the load date — check the month and year'
+// Asks before saving a suspect period. True when the save may go ahead.
+const confirmPeriod = (month, year, loadDate) => {
+  if (!statementPeriodSuspect(month, year, loadDate)) return true
+  const ref = periodRef(loadDate)
+  const period = `${MONTHS[parseInt(month) - 1]} ${year}`
+  const loadMonth = `${MONTHS[ref.month - 1]} ${ref.year}`
+  return window.confirm(
+    `The period is ${period}, but the load date is in ${loadMonth}.\n\n` +
+    `This load will only show on the ${period} Truck Loads, while the driver is still paid for it in ${loadMonth}.\n\n` +
+    'Save anyway?'
+  )
 }
 
 const EMPTY_LOAD = {
@@ -245,6 +265,7 @@ function LoadForm({ editForm, setEditForm, mines, drivers, vatRate, rateSource, 
   }
   const onKey = (e) => { focusNext(e); if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); onSave() } if (e.key === 'Escape') onCancel() }
   const set = (k, v) => setEditForm(f => ({ ...f, [k]: v }))
+  const periodSuspect = statementPeriodSuspect(editForm.statement_month, editForm.statement_year, editForm.load_date)
   return (
     <div ref={formRef}>
       {isProj && (
@@ -261,15 +282,17 @@ function LoadForm({ editForm, setEditForm, mines, drivers, vatRate, rateSource, 
         <div>
           <div style={lbl}>Period</div>
           <div style={{ display: 'flex', gap: 4 }}>
-            <select value={editForm.statement_month || ''} onChange={e => set('statement_month', parseInt(e.target.value))} style={{ ...inp, width: 60, padding: '5px 4px' }}>
+            <select value={editForm.statement_month || ''} onChange={e => set('statement_month', parseInt(e.target.value))}
+              title={periodSuspect ? SUSPECT_TITLE : undefined}
+              style={{ ...inp, width: 60, padding: '5px 4px', ...(periodSuspect ? SUSPECT_STYLE : {}) }}>
               {MONTHS.map((m, i) => <option key={i + 1} value={i + 1}>{m.slice(0, 3)}</option>)}
             </select>
             <input type="number" min="2020" max="2099" value={editForm.statement_year || ''} onChange={e => set('statement_year', parseInt(e.target.value))} onKeyDown={onKey}
-              title={statementYearSuspect(editForm.statement_year, editForm.load_date) ? 'Year is far from the load date — check for a typo' : undefined}
-              style={{ ...inp, width: 64, ...(statementYearSuspect(editForm.statement_year, editForm.load_date) ? { border: '1px solid #dc2626', color: '#dc2626', fontWeight: 700 } : {}) }} />
+              title={periodSuspect ? SUSPECT_TITLE : undefined}
+              style={{ ...inp, width: 64, ...(periodSuspect ? SUSPECT_STYLE : {}) }} />
           </div>
-          {statementYearSuspect(editForm.statement_year, editForm.load_date) && (
-            <div style={{ fontSize: 10, color: '#dc2626', fontWeight: 600, marginTop: 2 }}>Check year</div>
+          {periodSuspect && (
+            <div style={{ fontSize: 10, color: '#dc2626', fontWeight: 600, marginTop: 2 }}>Check period</div>
           )}
         </div>
         <div>
@@ -375,6 +398,7 @@ function EditRow({ form, setForm, mines, drivers, haulageSuppliers, vatRate, rat
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); onSave() }
     if (e.key === 'Escape') onCancel()
   }
+  const periodSuspect = statementPeriodSuspect(form.statement_month, form.statement_year, form.load_date)
 
   return (
     <tr ref={rowRef} style={{ background: 'var(--accent-subtle)', outline: '2px solid var(--accent)', outlineOffset: -1 }}
@@ -386,7 +410,8 @@ function EditRow({ form, setForm, mines, drivers, haulageSuppliers, vatRate, rat
       <td style={S.td}>
         <div style={{ display: 'flex', gap: 3 }}>
           <select value={form.statement_month || ''} onChange={e => set('statement_month', parseInt(e.target.value))}
-            style={{ ...S.input, width: 56, padding: '2px 4px' }}>
+            title={periodSuspect ? SUSPECT_TITLE : undefined}
+            style={{ ...S.input, width: 56, padding: '2px 4px', ...(periodSuspect ? SUSPECT_STYLE : {}) }}>
             {MONTHS.map((m, i) => (
               <option key={i + 1} value={i + 1}>{m.slice(0, 3)}</option>
             ))}
@@ -394,8 +419,8 @@ function EditRow({ form, setForm, mines, drivers, haulageSuppliers, vatRate, rat
           <input type="number" min="2020" max="2099"
             value={form.statement_year || ''}
             onChange={e => set('statement_year', parseInt(e.target.value))} onKeyDown={handleKey}
-            title={statementYearSuspect(form.statement_year, form.load_date) ? 'Year is far from the load date — check for a typo' : undefined}
-            style={{ ...S.input, width: 44, ...(statementYearSuspect(form.statement_year, form.load_date) ? { border: '1px solid #dc2626', color: '#dc2626', fontWeight: 700 } : {}) }} />
+            title={periodSuspect ? SUSPECT_TITLE : undefined}
+            style={{ ...S.input, width: 44, ...(periodSuspect ? SUSPECT_STYLE : {}) }} />
         </div>
       </td>
       <td style={S.td}>
@@ -2681,6 +2706,7 @@ export default function TruckLoadProfilePage() {
       }
     }
     setDupWarning(null)
+    if (!confirmPeriod(editForm.statement_month, editForm.statement_year, editForm.load_date)) return
     doSave()
   }
 
@@ -2715,6 +2741,7 @@ export default function TruckLoadProfilePage() {
     if (!projForm.load_date) return toast.error('Load date required')
     const d = drivers.find(x => String(x.id) === String(projForm.driver_id))
     const driverName = d ? `${d.first_name} ${d.last_name}`.trim() : projForm.driver_name
+    if (!confirmPeriod(projForm.statement_month || month, projForm.statement_year || year, projForm.load_date)) return
     setProjSaving(true)
     try {
       await createTruckLoad({
@@ -3194,6 +3221,7 @@ export default function TruckLoadProfilePage() {
         const inp = { padding: '5px 8px', fontSize: 12, borderRadius: 5, border: '1px solid var(--border)', background: 'var(--bg-card)', color: 'var(--text-primary)', outline: 'none' }
         const set = (k, v) => setProjForm(f => ({ ...f, [k]: v }))
         const pDriver = drivers.find(x => String(x.id) === String(projForm.driver_id))
+        const projPeriodSuspect = statementPeriodSuspect(projForm.statement_month, projForm.statement_year, projForm.load_date)
         return (
           <div className="card" style={{ marginBottom: 16, padding: '14px 16px', borderLeft: '3px solid #f59e0b' }}>
             <div style={{ fontSize: 12, fontWeight: 700, color: '#d97706', marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -3208,11 +3236,18 @@ export default function TruckLoadProfilePage() {
               <div>
                 <div style={lbl}>Period</div>
                 <div style={{ display: 'flex', gap: 4 }}>
-                  <select value={projForm.statement_month || ''} onChange={e => set('statement_month', parseInt(e.target.value))} style={{ ...inp, width: 60, padding: '5px 4px' }}>
+                  <select value={projForm.statement_month || ''} onChange={e => set('statement_month', parseInt(e.target.value))}
+                    title={projPeriodSuspect ? SUSPECT_TITLE : undefined}
+                    style={{ ...inp, width: 60, padding: '5px 4px', ...(projPeriodSuspect ? SUSPECT_STYLE : {}) }}>
                     {MONTHS.map((m, i) => <option key={i + 1} value={i + 1}>{m.slice(0, 3)}</option>)}
                   </select>
-                  <input type="number" min="2020" max="2099" value={projForm.statement_year || ''} onChange={e => set('statement_year', parseInt(e.target.value))} style={{ ...inp, width: 64 }} />
+                  <input type="number" min="2020" max="2099" value={projForm.statement_year || ''} onChange={e => set('statement_year', parseInt(e.target.value))}
+                    title={projPeriodSuspect ? SUSPECT_TITLE : undefined}
+                    style={{ ...inp, width: 64, ...(projPeriodSuspect ? SUSPECT_STYLE : {}) }} />
                 </div>
+                {projPeriodSuspect && (
+                  <div style={{ fontSize: 10, color: '#dc2626', fontWeight: 600, marginTop: 2 }}>Check period</div>
+                )}
               </div>
               {!isSubcontractorEntity && <div>
                 <div style={lbl}>Driver</div>

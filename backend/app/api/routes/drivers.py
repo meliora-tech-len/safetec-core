@@ -240,19 +240,26 @@ def _cycle_with_calc(
     # Enrich each auto trip with the reg of the truck it was driven on and whether
     # the underlying load was already paid in a prior period — derived live so the
     # flags stay accurate if the load changes. Trips with no linked load (manual
-    # entries) keep the bare values.
+    # entries) keep the bare values. Trips of an archived load are left out: the
+    # load no longer counts towards the driver's pay, so it must not show either
+    # (loads archived before archiving cleared their trips still have one).
     load_ids = [t.truck_load_id for t in cycle.trip_log if t.truck_load_id]
     load_map = {}
+    archived_ids = set()
     if load_ids:
         rows = (
-            db.query(TruckLoad.id, TruckLoad.truck_id, TruckLoad.driver_already_paid, Truck.registration)
+            db.query(TruckLoad.id, TruckLoad.truck_id, TruckLoad.driver_already_paid, Truck.registration,
+                     TruckLoad.is_archived)
             .outerjoin(Truck, TruckLoad.truck_id == Truck.id)
             .filter(TruckLoad.id.in_(load_ids))
             .all()
         )
         load_map = {r[0]: (r[1], bool(r[2]), r[3]) for r in rows}
+        archived_ids = {r[0] for r in rows if r[4]}
     trip_out = []
     for t in cycle.trip_log:
+        if t.truck_load_id in archived_ids:
+            continue
         item = DriverTripLogOut.model_validate(t)
         info = load_map.get(t.truck_load_id)
         if info:
