@@ -1203,6 +1203,9 @@ def archive_truck_load(
     ensure_truck_month_open(db, load.truck_id, *_load_effective_period(load))
 
     load.is_archived = True
+    # An archived load is off Truck Loads and out of the driver's load count, so
+    # its auto trip must leave the Trip Log too (delete already does this).
+    _remove_trip_log(load_id, db)
     log_action(
         db, "truck_load.archived", user_id=current_user.id,
         entity_id=load.entity_id, resource_type="truck_load",
